@@ -34,29 +34,29 @@ REM et tes cles (cles.json) vivent tous ici, a cote du .bat.
 echo [*] Dossier d'installation : %CD%
 
 echo [*] Telechargement de la derniere version depuis GitHub...
-curl -L -sS -o bigone.zip https://github.com/LaurentVoanhcool/bigone/archive/refs/heads/main.zip
+curl -L -sS -o starship.zip https://github.com/LaurentVoanhcool/starshipV1/archive/refs/heads/main.zip
 if errorlevel 1 goto :horsligne
 
 echo [*] Extraction...
-if exist "bigone-main" rmdir /s /q "bigone-main"
-tar -xf bigone.zip 2>nul
-if not exist "bigone-main\STARSHIP\server\main.py" (
+if exist "starshipV1-main" rmdir /s /q "starshipV1-main"
+tar -xf starship.zip 2>nul
+if not exist "starshipV1-main\server\main.py" (
   echo [!] Archive incomplete : nouvel essai de telechargement...
-  curl -L -sS -o bigone.zip https://github.com/LaurentVoanhcool/bigone/archive/refs/heads/main.zip
-  if exist "bigone-main" rmdir /s /q "bigone-main"
-  tar -xf bigone.zip 2>nul
+  curl -L -sS -o starship.zip https://github.com/LaurentVoanhcool/starshipV1/archive/refs/heads/main.zip
+  if exist "starshipV1-main" rmdir /s /q "starshipV1-main"
+  tar -xf starship.zip 2>nul
 )
-if not exist "bigone-main\STARSHIP\server\main.py" goto :horsligne
+if not exist "starshipV1-main\server\main.py" goto :horsligne
 
 REM ---- Mise a jour du code SANS toucher a .venv, media et cles.json ----
 echo [*] Mise a jour du code (ton venv, tes images et tes cles sont conserves)...
-xcopy /e /i /y "bigone-main\STARSHIP\server" "server" >nul
-xcopy /e /i /y "bigone-main\STARSHIP\web" "web" >nul
-copy /y "bigone-main\STARSHIP\requirements.txt" "requirements.txt" >nul
-if exist "bigone-main\STARSHIP\cles.exemple.json" copy /y "bigone-main\STARSHIP\cles.exemple.json" "cles.exemple.json" >nul
-if exist "bigone-main\STARSHIP\README.md" copy /y "bigone-main\STARSHIP\README.md" "README.md" >nul
-rmdir /s /q "bigone-main"
-del /q bigone.zip >nul 2>nul
+xcopy /e /i /y "starshipV1-main\server" "server" >nul
+xcopy /e /i /y "starshipV1-main\web" "web" >nul
+copy /y "starshipV1-main\requirements.txt" "requirements.txt" >nul
+if exist "starshipV1-main\cles.exemple.json" copy /y "starshipV1-main\cles.exemple.json" "cles.exemple.json" >nul
+if exist "starshipV1-main\README.md" copy /y "starshipV1-main\README.md" "README.md" >nul
+rmdir /s /q "starshipV1-main"
+del /q starship.zip >nul 2>nul
 goto :venv
 
 :horsligne
@@ -86,6 +86,45 @@ if errorlevel 1 (
   echo [!] Dependances deja presentes : on continue hors ligne.
 )
 
+REM ---- ffmpeg : necessaire pour l'export MP4 du film. Installe une fois
+REM dans %LOCALAPPDATA%\STARSHIP\ffmpeg, reutilise aux lancements suivants.
+:ffmpeg
+set "FFBIN=%LOCALAPPDATA%\STARSHIP\ffmpeg\bin"
+if exist "%FFBIN%\ffmpeg.exe" goto :ffmpeg_ok
+where ffmpeg >nul 2>nul
+if not errorlevel 1 goto :ffmpeg_ok
+echo [*] ffmpeg absent : telechargement du build officiel (export MP4 du film)...
+curl -L -sS -o ffmpeg.zip https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip
+if errorlevel 1 goto :ffmpeg_winget
+if exist "%LOCALAPPDATA%\STARSHIP\ffmpeg" rmdir /s /q "%LOCALAPPDATA%\STARSHIP\ffmpeg"
+powershell -NoProfile -Command "Expand-Archive -Force 'ffmpeg.zip' '%LOCALAPPDATA%\STARSHIP\ffmpeg-dl'" >nul 2>nul
+if errorlevel 1 goto :ffmpeg_winget
+for /d %%D in ("%LOCALAPPDATA%\STARSHIP\ffmpeg-dl\ffmpeg-*") do (
+  robocopy "%%D\bin" "%FFBIN%" /e /nfl /ndl /njh /njs >nul
+)
+rmdir /s /q "%LOCALAPPDATA%\STARSHIP\ffmpeg-dl" >nul 2>nul
+del /q ffmpeg.zip >nul 2>nul
+if exist "%FFBIN%\ffmpeg.exe" goto :ffmpeg_ok
+
+:ffmpeg_winget
+del /q ffmpeg.zip >nul 2>nul
+where winget >nul 2>nul
+if errorlevel 1 (
+  echo [!] ffmpeg non installe : le film marchera a l'ecran, l'export MP4 sera refuse.
+  goto :lancement
+)
+echo [*] ffmpeg via winget (peut prendre une minute)...
+winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements >nul 2>nul
+if not exist "%FFBIN%\ffmpeg.exe" (
+  echo [!] ffmpeg non installe : le film marchera a l'ecran, l'export MP4 sera refuse.
+  goto :lancement
+)
+
+:ffmpeg_ok
+if exist "%FFBIN%\ffmpeg.exe" set "PATH=%FFBIN%;%PATH%"
+echo [*] ffmpeg pret : l'export MP4 du film est disponible.
+
+:lancement
 REM ---- Cles API : colle-les directement dans le HUD (champ "Cles API",
 REM bouton ARMER LA FLOTTE) - armement a chaud + sauvegarde auto dans
 REM PROFILE\STARTRECK\cles.json. Ou remplis cles.json ici.

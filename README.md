@@ -17,7 +17,31 @@ cosmos de Yasio, l'ambiance nocturne d'airnan) :
   se dessinent entre les scènes, titre en fade-blur, texte en fade-up ;
 - **générique d'ouverture** (titre du livrable) et **générique de fin** ;
 - **deux voix** (le maître, chaque expert) lisent chaque scène, avance
-  automatique à la fin de la voix.
+  automatique à la fin de la voix ;
+- **format TikTok portrait 9:16 par défaut**, paysage 16:9 au choix
+  (boutons 📱 / 🖥 du lecteur) ;
+- **export MP4** avec ffmpeg (bouton 🎬) : le film est rendu en vrai
+  fichier vidéo (1080x1920 portrait ou 1920x1080 paysage), Ken Burns et
+  texte incrustés, téléchargeable.
+
+## Les dialogues de l'IA (voix)
+
+L'IA ne parle plus au fil de l'eau (« son 1, son 2, son 3 ») : chaque
+**phase** produit UNE réplique synthétique ancrée dans ce qui vient d'être
+fait et dans la question de l'utilisateur (plan composé, documents trouvés,
+sections écrites avec leur titre et leur volume, notes du comité,
+illustrations, livrable livré). Les répliques passent dans une **file
+d'attente vocale** : elles se suivent au lieu de se chevaucher, et si
+l'IA écrit plus vite qu'elle ne parle, les répliques en retard sont
+abandonnées — la voix reste toujours synchronisée avec ce qui est affiché.
+
+## Réécriture avec mémoire
+
+Une fois la réponse produite, le panneau **♻ Réécrire** (et le bouton ♻
+dans l'archive) relance une mission complète — nouveau plan, nouvelle
+recherche, réécriture de toutes les sections — en injectant dans chaque
+prompt **les consignes de l'utilisateur ET les extraits de l'ancienne
+version** : l'IA garde ce qui était bon et corrige ce qui est demandé.
 
 Le serveur tourne sur **http://127.0.0.1:7891** (STARTRECK reste sur 7890 :
 les deux peuvent tourner en même temps). L'installeur installe tout dans
@@ -25,12 +49,18 @@ les deux peuvent tourner en même temps). L'installeur installe tout dans
 
 ## Installation (Windows) — un seul fichier
 
-Télécharge **[STARTRECK.bat](STARTRECK.bat)**, double-clique. C'est tout :
+Télécharge **[STARSHIP.bat](STARSHIP.bat)**, double-clique. C'est tout :
 
 1. vérifie Python 3.10+, curl et tar (fournis avec Windows 10/11) ;
-2. télécharge la dernière version depuis GitHub dans `%USERPROFILE%\STARTRECK` ;
-3. crée un environnement Python isolé et installe les dépendances ;
-4. ouvre le tableau de bord sur **http://127.0.0.1:7890**.
+2. télécharge la dernière version depuis CE dépôt GitHub dans le dossier
+   du .bat (code, .venv, images et clés conservés à la mise à jour) ;
+3. vérifie **ffmpeg** et l'installe automatiquement s'il manque (build
+   officiel gyan.dev, sinon winget) — nécessaire pour l'export MP4 ;
+4. crée un environnement Python isolé et installe les dépendances ;
+5. ouvre le tableau de bord sur **http://127.0.0.1:7891**.
+
+Chart.js est **vendu dans le dépôt** (`web/vendor/chart.umd.min.js`) :
+aucune dépendance CDN, le HUD marche même sans Internet.
 
 ## Armer la flotte (4 façons)
 
@@ -103,21 +133,26 @@ SSE anime le HUD : anneaux d'agents, radar de recherche, jauges de flotte.
 ## Architecture
 
 ```
-STARTRECK/
-  STARTRECK.bat          installeur + lanceur (tout-en-un)
+STARSHIP/
+  STARSHIP.bat           installeur + lanceur (tout-en-un, ffmpeg inclus)
   requirements.txt       FastAPI, uvicorn, httpx
   cles.exemple.json      modèle de flotte de clés
   server/
-    main.py              HUD + SSE + API missions + /media (images)
+    main.py              HUD + SSE + API missions + réécriture + export MP4
     maitre.py            orchestrateur (contrat → plan → recherche →
-                         production → comité → images → assemblage)
+                         production → comité → images → assemblage),
+                         dialogues synthétisés par phase
+    rendu.py             export MP4 du film (ffmpeg, Ken Burns + texte)
     fleet.py             flotte Agnes (RPM par clé, round-robin, quarantaine,
                          reprise de troncature, /images/generations)
     leecher.py           recherche multi-moteurs parallèle
-    agents.py            prompts (contrat de livrable verrouillé)
+    agents.py            prompts (contrat de livrable verrouillé, mémoire
+                         de réécriture)
   web/
     index.html           le tableau de bord
-    hud.css / hud.js     néons, anneaux d'agents, SSE, Chart.js, voix
+    hud.css / hud.js     néons, anneaux d'agents, SSE, Chart.js, voix,
+                         lecteur portrait/paysage, file vocale
+    vendor/              Chart.js vendu (aucune dépendance CDN)
 ```
 
 ## API
@@ -128,6 +163,9 @@ STARTRECK/
 | `GET /api/events` | flux SSE (agents, recherche, notes, images, TTS, livrable) |
 | `GET /api/flotte` | état live des clés (RPM, en vol, images, quarantaine) |
 | `GET /api/mission/{id}` | état complet + livrable + images + manifest d'animation |
+| `POST /api/mission/{id}/reecrire` | `{ "consignes": "…" }` — relance la mission avec l'ancienne version en mémoire |
+| `POST /api/mission/{id}/export` | `{ "format": "portrait|paysage" }` — rend le film en MP4 avec ffmpeg |
+| `GET /api/mission/{id}/film` | télécharge le MP4 rendu (`?format=portrait|paysage`) |
 | `POST /api/cles` | `{ "texte": "sk-…\nsk-…" }` — arme la flotte à chaud + sauvegarde |
 | `GET /api/historique` | archive des missions (liste) |
 | `GET /api/historique/{id}` | mission archivée complète (article, manifest) |
