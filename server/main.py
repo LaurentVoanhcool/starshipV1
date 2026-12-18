@@ -11,11 +11,12 @@ import json
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
+                               StreamingResponse)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import fleet, maitre, scenes
+from . import fleet, maitre, rendu, scenes
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 app = FastAPI(title="STARTRECK")
@@ -67,6 +68,14 @@ class ModifieQuestion(BaseModel):
     question: str
 
 
+class DemandeExport(BaseModel):
+    format: str = "portrait"
+
+
+class DemandeReecriture(BaseModel):
+    consignes: str
+
+
 @app.on_event("startup")
 async def demarrage() -> None:
     n = fleet.FLOTTE.charger()
@@ -102,6 +111,8 @@ async def hud_css() -> HTMLResponse:
 
 app.mount("/media", StaticFiles(directory=str(fleet.MEDIA), check_dir=False),
           name="media")
+app.mount("/vendor", StaticFiles(directory=str(WEB / "vendor"),
+                                 check_dir=False), name="vendor")
 
 
 @app.get("/api/events")
@@ -203,10 +214,10 @@ async def decor(type_: str, palette: str) -> HTMLResponse:
     return HTMLResponse(scenes.decor_svg(type_, palette), media_type="image/svg+xml")
 
 
-@app.post("/api/mission")
-async def creer_mission(d: DemandeMission) -> JSONResponse:
+async def _lancer_mission(question: str, consignes: str = "",
+                          ancien_article: str = "") -> JSONResponse:
     global _COMPTEUR
-    if not d.question.strip():
+    if not question.strip():
         return JSONResponse({"erreur": "question vide"}, status_code=400)
     if not fleet.FLOTTE.cles:
         return JSONResponse({"erreur": "aucune clé API armée : colle tes "
@@ -214,13 +225,95 @@ async def creer_mission(d: DemandeMission) -> JSONResponse:
                              "remplis cles.json"}, status_code=503)
     _COMPTEUR += 1
     mid = _COMPTEUR
-    mission = maitre.Mission(mid, d.question.strip())
+    mission = maitre.Mission(mid, question.strip(), consignes, ancien_article)
     MISSIONS[mid] = mission
     await BUS.publier({"type": "mission", "mission": mid,
                        "question": mission.question,
-                       "contrat": mission.contrat})
+                       "contrat": mission.contrat,
+                       "reecriture": bool(mission.memoire)})
     TACHES[mid] = asyncio.create_task(MAITRE.lancer(mission))
-    return JSONResponse({"mission": mid, "contrat": mission.contrat})
+    return JSONResponse({"mission": mid, "contrat": mission.contrat,
+                         "reecriture": bool(mission.memoire)})
+
+
+@app.post("/api/mission")
+async def creer_mission(d: DemandeMission) -> JSONResponse:
+    return await _lancer_mission(d.question)
+
+
+@app.post("/api/mission/{mid}/reecrire")
+async def reecrire_mission(mid: int, d: DemandeReecriture) -> JSONResponse:
+    """Réécrit le livrable : l'utilisateur donne ses consignes, la mission
+    repart de zéro AVEC l'ancienne version en mémoire."""
+    consignes = (d.consignes or "").strip()
+    if not consignes:
+        return JSONResponse({"erreur": "consignes vides : dis ce que tu "
+                             "veux changer dans la réécriture"},
+                            status_code=400)
+    question, ancien = "", ""
+    mission = MISSIONS.get(mid)
+    if mission:
+        question, ancien = mission.question, mission.article
+    else:
+        for e in maitre.charger_archive():
+            if e.get("id") == mid:
+                question, ancien = e.get("question", ""), e.get("article", "")
+                break
+    if not question:
+        return JSONResponse({"erreur": "mission inconnue"}, status_code=404)
+    return await _lancer_mission(question, consignes, ancien)
+
+
+# ————— export MP4 du film —————
+def _manifest_exportable(mid: int) -> list[dict]:
+    mission = MISSIONS.get(mid)
+    if mission and mission.manifest:
+        return mission.manifest
+    for e in maitre.charger_archive():
+        if e.get("id") == mid:
+            return e.get("manifest") or []
+    return []
+
+
+@app.post("/api/mission/{mid}/export")
+async def exporter_film(mid: int, d: DemandeExport) -> JSONResponse:
+    if d.format not in rendu.FORMATS:
+        return JSONResponse({"erreur": "format inconnu (portrait ou "
+                             "paysage)"}, status_code=400)
+    manifest = _manifest_exportable(mid)
+    if not manifest:
+        return JSONResponse({"erreur": "aucune mission livrée à exporter"},
+                            status_code=404)
+    if not rendu.trouver_ffmpeg():
+        return JSONResponse({"erreur": "ffmpeg introuvable : relance "
+                             "STARSHIP.bat, il l'installe automatiquement"},
+                            status_code=503)
+
+    async def travail() -> None:
+        try:
+            film = await rendu.exporter(manifest, mid, d.format, BUS.publier)
+            await BUS.publier({"type": "export", "mission": mid,
+                               "format": d.format, "statut": "pret",
+                               "film": f"/api/mission/{mid}/film"
+                                       f"?format={d.format}"})
+        except Exception as exc:  # noqa: BLE001 — l'échec ne crashe pas le HUD
+            await BUS.publier({"type": "export", "mission": mid,
+                               "format": d.format, "statut": "echec",
+                               "erreur": str(exc)[:300]})
+
+    TACHES[("export", mid, d.format)] = asyncio.create_task(travail())
+    return JSONResponse({"ok": True, "format": d.format,
+                         "scenes": len(manifest)})
+
+
+@app.get("/api/mission/{mid}/film")
+async def film(mid: int, format: str = "portrait") -> FileResponse:
+    chemin = fleet.MEDIA / f"mission_{mid}" / f"film_{format}.mp4"
+    if not chemin.exists():
+        return JSONResponse({"erreur": "film non rendu : lance l'export "
+                             "d'abord"}, status_code=404)
+    return FileResponse(chemin, media_type="video/mp4",
+                        filename=f"starship_{mid}_{format}.mp4")
 
 
 def _etat(mission: maitre.Mission) -> dict:

@@ -38,6 +38,7 @@ Documentation récoltée (appuie-toi dessus, cite les URL) :
 Sections déjà écrites (continuité, aucune répétition) :
 {resume}
 
+{memoire}
 Ta section n°{n} — « {titre} » (angle : {angle_section})
 {min_mots} mots minimum. Texte seul, sans titre ni signature."""
 
@@ -79,6 +80,15 @@ Section actuelle :
 Réécris la section complète, même exigence de qualité, {min_mots} mots
 minimum, texte seul, sans titre ni signature. N'invente aucun fait absent
 du texte actuel ou de connaissances certaines et vérifiables."""
+
+MEMOIRE = """MÉMOIRE DE LA MISSION PRÉCÉDENTE (même sujet) — l'utilisateur a
+demandé une réécriture.
+Ses consignes : {consignes}
+Ancienne version (extraits) :
+{ancien}
+Corrige et transforme selon ces consignes : garde ce qui était bon,
+applique exactement ce que l'utilisateur demande, ne répète pas les mêmes
+faiblesses."""
 
 PLAN_SECOURS = [
     ("Le diagnostic : la situation, les chiffres, les faits", "Analyste"),

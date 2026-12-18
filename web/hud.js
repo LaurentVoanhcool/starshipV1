@@ -5,6 +5,7 @@ relancer), et animation du livrable en diaporama. */
 
 const $ = (sel) => document.querySelector(sel);
 let mission = null;
+let missionLivrable = null;
 let voixActive = true;
 let voixH = null, voixF = null;
 const agents = new Map();
@@ -31,18 +32,41 @@ if ("speechSynthesis" in window) {
   speechSynthesis.onvoiceschanged = chargerVoix;
 }
 
+/* File d'attente vocale : les répliques se suivent au lieu de se
+chevaucher, et si l'IA écrit plus vite qu'elle ne parle, les répliques en
+retard sont abandonnées (on garde les 2 dernières). */
+let fileTTS = [], enParole = false;
+
 function parler(texte, voix = "H") {
-  if (!voixActive || !("speechSynthesis" in window)) return;
+  if (!voixActive || !("speechSynthesis" in window) || !texte) return;
+  if (enLecture) return;
+  fileTTS.push({ texte, voix });
+  if (fileTTS.length > 3) { fileTTS = fileTTS.slice(-2); return; }
+  viderFileTTS();
+}
+
+function viderFileTTS() {
+  if (enParole || !fileTTS.length) return;
+  const { texte, voix } = fileTTS.shift();
+  enParole = true;
   const u = new SpeechSynthesisUtterance(texte);
   u.lang = "fr-FR";
   u.rate = 1.05;
   const v = voix === "F" ? voixF : voixH;
   if (v) u.voice = v;
+  u.onend = u.onerror = () => { enParole = false; viderFileTTS(); };
   speechSynthesis.speak(u);
+}
+
+function viderParole() {
+  fileTTS = [];
+  enParole = false;
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
 }
 
 function reinitialiser() {
   mission = null;
+  missionLivrable = null;
   agents.clear();
   $("#escouade").innerHTML = "";
   $("#plan").innerHTML = "";
@@ -52,6 +76,10 @@ function reinitialiser() {
   $("#radar").innerHTML = "";
   $("#courant").textContent = "";
   $("#animer").style.display = "none";
+  $("#export-zone").style.display = "none";
+  $("#reecriture").style.display = "none";
+  $("#export-etat").textContent = "";
+  $("#reecriture-consignes").value = "";
   $("#contrat").textContent = "Livrable : …";
 }
 
@@ -132,6 +160,7 @@ async function rafraichirHistorique() {
      <span class="histo-actions">
        <button data-a="voir">📖</button>
        <button data-a="relancer">🔄</button>
+       <button data-a="reecrire">♻</button>
        <button data-a="modifier">✏️</button>
        <button data-a="supprimer">🗑</button>
      </span></div>`).join("")
@@ -152,6 +181,12 @@ $("#historique").addEventListener("click", async (e) => {
   if (action === "relancer") {
     reinitialiser();
     await fetch(`/api/historique/${id}/relancer`, { method: "POST" });
+    return;
+  }
+  if (action === "reecrire") {
+    const m = await (await fetch(`/api/historique/${id}`)).json();
+    const c = prompt("Réécrire cette mission — tes consignes :", "");
+    if (c && c.trim()) reecrire(id, c);
     return;
   }
   if (action === "modifier") {
@@ -175,10 +210,18 @@ $("#historique").addEventListener("click", async (e) => {
 CodePens rVoXJa, wEWyLE, PgEOWg, ZpPzYd et airnan) : décor vivant servi
 par le serveur, transitions crossfade + Ken Burns (pas de clic, tout en
 transition), ornements qui se dessinent (line-draw), texte en fade-up,
-deux voix. ————— */
+deux voix. Format TikTok portrait 9:16 par défaut, paysage au choix. ————— */
 let manifest = null, sceneIdx = 0, enLecture = false, minuterie = null;
+let formatFilm = "portrait";
 const decors = new Map();
 let kenburnsSens = 1;
+
+function appliquerFormat() {
+  $("#stage").classList.toggle("portrait", formatFilm === "portrait");
+  $("#stage").classList.toggle("paysage", formatFilm === "paysage");
+  $("#p-portrait").classList.toggle("actif", formatFilm === "portrait");
+  $("#p-paysage").classList.toggle("actif", formatFilm === "paysage");
+}
 
 function delaiScene(t) { return Math.max(4000, Math.min(16000, (t.length / 15) * 1000)); }
 
@@ -230,6 +273,7 @@ function lireScene() {
   if (!manifest || !manifest.length) return;
   enLecture = true;
   $("#p-play").textContent = "⏸";
+  viderParole();
   const sc = manifest[sceneIdx];
   if ("speechSynthesis" in window) {
     speechSynthesis.cancel();
@@ -256,20 +300,68 @@ function pauseScene() {
   enLecture = false;
   $("#p-play").textContent = "▶";
   if (minuterie) { clearTimeout(minuterie); minuterie = null; }
-  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  viderParole();
 }
 
 $("#animer").addEventListener("click", async () => {
   if (!manifest || !manifest.length) return;
   $("#player").classList.remove("cache");
+  appliquerFormat();
+  viderParole();
   enLecture = true;
   await montrerScene(0);
   lireScene();
+});
+$("#p-portrait").addEventListener("click", async () => {
+  formatFilm = "portrait"; appliquerFormat();
+  await montrerScene(sceneIdx);
+});
+$("#p-paysage").addEventListener("click", async () => {
+  formatFilm = "paysage"; appliquerFormat();
+  await montrerScene(sceneIdx);
 });
 $("#p-play").addEventListener("click", () => enLecture ? pauseScene() : lireScene());
 $("#p-suivant").addEventListener("click", async () => { pauseScene(); await montrerScene(sceneIdx + 1); });
 $("#p-avant").addEventListener("click", async () => { pauseScene(); await montrerScene(sceneIdx - 1); });
 $("#p-fermer").addEventListener("click", () => { pauseScene(); $("#player").classList.add("cache"); });
+
+/* ————— réécriture avec mémoire + export MP4 ————— */
+async function reecrire(id, consignes) {
+  if (!consignes || !consignes.trim()) {
+    log("⚠ Écris tes consignes de réécriture (ce que tu veux changer).", "err");
+    return;
+  }
+  reinitialiser();
+  const r = await fetch(`/api/mission/${id}/reecrire`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ consignes }) });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    log("⚠ " + (err.erreur || "réécriture refusée"), "err");
+    return;
+  }
+  log("♻ Réécriture lancée avec l'ancienne version en mémoire.", "sys");
+}
+
+$("#reecriture-go").addEventListener("click", () =>
+  reecrire(missionLivrable, $("#reecriture-consignes").value));
+
+async function exporterFilm() {
+  if (!manifest || !manifest.length || !missionLivrable) return;
+  const r = await fetch(`/api/mission/${missionLivrable}/export`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ format: formatFilm }) });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    $("#export-etat").textContent = "⚠ " + (err.erreur || "export refusé");
+  } else {
+    $("#export-etat").textContent = "🎬 Rendu MP4 lancé…";
+  }
+}
+$("#p-export").addEventListener("click", exporterFilm);
+$("#export-mp4").addEventListener("click", exporterFilm);
 
 /* ————— flux SSE ————— */
 const SOURCES = new EventSource("/api/events");
@@ -329,8 +421,25 @@ SOURCES.onmessage = (e) => {
       afficherArticle(ev);
       (ev.charts || []).forEach(pousserChart);
       manifest = ev.manifest || [];
+      missionLivrable = ev.mission;
       $("#animer").style.display = manifest.length ? "block" : "none";
+      $("#export-zone").style.display = manifest.length ? "block" : "none";
+      $("#reecriture").style.display = "block";
       rafraichirHistorique();
+      break;
+    case "export":
+      if (ev.statut === "encours") {
+        $("#export-etat").textContent =
+          `🎬 Rendu MP4 (${ev.format}) : scène ${ev.fait}/${ev.total}…`;
+      } else if (ev.statut === "pret") {
+        $("#export-etat").innerHTML =
+          `✅ Film MP4 ${ev.format} prêt — ` +
+          `<a href="${ev.film}" download>⬇ TÉLÉCHARGER</a>`;
+        log("🎬 Film MP4 " + ev.format + " prêt (mission n°" + ev.mission + ")", "sys");
+      } else if (ev.statut === "echec") {
+        $("#export-etat").textContent = "⚠ Export échoué : " + ev.erreur;
+        log("✖ Export MP4 : " + ev.erreur, "err");
+      }
       break;
     case "tts":
       parler(ev.texte, ev.voix || "H");

@@ -149,10 +149,12 @@ def manifest_de(mission: "Mission") -> list[dict]:
 
 
 class Mission:
-    def __init__(self, mid: int, question: str):
+    def __init__(self, mid: int, question: str, consignes: str = "",
+                 ancien_article: str = ""):
         self.id = mid
         self.question = question
         self.contrat = contrat_de(question)
+        self.memoire = self._texte_memoire(consignes, ancien_article)
         self.plan: dict = {}
         self.docs: list[dict] = []
         self.sections: list[dict] = []
@@ -163,6 +165,16 @@ class Mission:
         self.statut = "en attente"
         self.phase = ""
         self.t0 = time.monotonic()
+
+    @staticmethod
+    def _texte_memoire(consignes: str, ancien_article: str) -> str:
+        """La mémoire de réécriture : les consignes de l'utilisateur et les
+        extraits de l'ancienne version, injectés dans chaque prompt."""
+        if not (consignes or "").strip():
+            return ""
+        return agents.MEMOIRE.format(
+            consignes=consignes.strip()[:600],
+            ancien=(ancien_article or "")[:3500])
 
 
 def charger_archive() -> list[dict]:
@@ -227,14 +239,28 @@ class Maitre:
         mission.phase = "plan"
         mission.statut = "plan"
         contrat = contrat_texte(mission.contrat)
-        await self._dire(mission,
-                         f"Livrable verrouillé : {contrat}. Je compose le "
-                         "plan et j'arme la flotte.", "MAÎTRE")
-        data, _ = await self._llm(mission, agents.MAITRE.format(
-            question=mission.question, contrat=contrat))
+        sujet = mission.question[:70]
+        if mission.memoire:
+            consignes = mission.memoire.split("Ses consignes : ")[1]
+            consignes = consignes.split("\n")[0][:90]
+            await self._dire(mission,
+                             f"Réécriture demandée : « {consignes} ». Je "
+                             f"reprends la mission sur « {sujet} » avec l'"
+                             "ancienne version en mémoire — nouveau plan, "
+                             "nouvelle recherche, réécriture complète.",
+                             "MAÎTRE")
+        else:
+            await self._dire(mission,
+                             f"Pour « {sujet} » : livrable verrouillé — "
+                             f"{contrat}. Je compose le plan et j'arme la "
+                             "flotte.", "MAÎTRE")
+        prompt = agents.MAITRE.format(
+            question=mission.question, contrat=contrat)
+        if mission.memoire:
+            prompt += "\n\n" + mission.memoire
+        data, _ = await self._llm(mission, prompt)
         if not isinstance(data, dict) or not data.get("plan"):
-            data, _ = await self._llm(mission, agents.MAITRE.format(
-                question=mission.question, contrat=contrat) +
+            data, _ = await self._llm(mission, prompt +
                 "\nRAPPEL ABSOLU : JSON brut uniquement.", 2400, 0.3)
         if not isinstance(data, dict) or not data.get("plan"):
             data = self._plan_secours(mission)
@@ -242,7 +268,8 @@ class Maitre:
         await self._publier(mission, {"type": "plan", "plan": mission.plan,
                                       "contrat": mission.contrat})
         await self._dire(mission,
-                         f"Plan prêt : {len(mission.plan['plan'])} sections, "
+                         f"Plan prêt pour « {sujet} » : "
+                         f"{len(mission.plan['plan'])} sections, "
                          f"{len(mission.plan.get('agents', []))} experts. "
                          "La recherche démarre.", "MAÎTRE")
 
@@ -308,11 +335,6 @@ class Maitre:
                     f"- [{d['moteur']}] {d['titre']} ({d['url']}) "
                     f"{d['texte'][:280]}"
                     for d in sources) or "(aucune)"
-                piste = sources[0]["titre"][:70] if sources else ""
-                await self._dire(mission,
-                                 f"J'écris « {part['titre']} » en m'appuyant "
-                                 f"sur {len(sources)} documents, dont "
-                                 f"« {piste} ».", expert["nom"], "agent")
                 brut = await fleet.FLOTTE.call([{
                     "role": "user",
                     "content": agents.EXPERT.format(
@@ -320,6 +342,7 @@ class Maitre:
                         angle=expert["angle"], question=mission.question,
                         contrat=contrat, docs=docs,
                         resume="\n".join(resumes)[-1200:] or "(première)",
+                        memoire=mission.memoire or "(aucune)",
                         n=part["n"], titre=part["titre"],
                         angle_section=part.get("angle") or part["titre"],
                         min_mots=350)}], 3000, 0.8)
@@ -333,12 +356,17 @@ class Maitre:
                     "type": "agent_fin", "agent": expert["nom"],
                     "section": part["n"], "titre": part["titre"],
                     "mots": mots})
-                await self._dire(mission,
-                                 f"« {part['titre']} » terminée : {mots} "
-                                 "mots.", expert["nom"], "agent")
 
         await asyncio.gather(*(produire_un(p) for p in plan["plan"]))
         mission.sections.sort(key=lambda s: s["n"])
+        total_mots = sum(s["mots"] for s in mission.sections)
+        accompli = "; ".join(f"§{s['n']} {s['titre']} ({s['mots']} mots)"
+                             for s in mission.sections)
+        await self._dire(mission,
+                         f"Pour « {mission.question[:70]} » : production "
+                         f"terminée — {len(mission.sections)} sections, "
+                         f"{total_mots} mots écrits en parallèle. {accompli}."
+                         " Le comité de lecture passe.", "MAÎTRE")
 
     # ————— phase 4 : comité + réécriture des faibles —————
     async def valider(self, mission: Mission) -> None:
@@ -378,13 +406,13 @@ class Maitre:
                                           "section": s["n"],
                                           "titre": s["titre"] + " (réécrite)",
                                           "mots": s["mots"]})
-            await self._dire(mission,
-                             f"§{s['n']} « {s['titre']} » réécrite : "
-                             f"{s['mots']} mots après la remarque du comité.",
-                             "Comité", "agent")
         await self._dire(mission,
-                         "Comité de lecture terminé. J'assemble le livrable "
-                         "et la couverture.", "MAÎTRE")
+                         f"Comité terminé pour « {mission.question[:70]} » : "
+                         f"{len(mission.sections)} section(s) validée(s)"
+                         + (f", {len(faibles)} réécrite(s) sur exigence du "
+                            "comité" if faibles else "")
+                         + ". J'assemble le livrable et la couverture.",
+                         "MAÎTRE")
 
     # ————— phase 5 : images Agnes (parallèle, généreuses) —————
     async def illustrer(self, mission: Mission) -> None:
@@ -409,10 +437,6 @@ class Maitre:
             style = STYLES[j % len(STYLES)]
             taches.append((nom, fleet.FLOTTE.image(
                 f"{prompt}. {style}.", dossier / f"{nom}.png")))
-        await self._dire(mission,
-                         f"Je lance {len(sujets)} illustrations Agnes en "
-                         "parallèle — une par section et la couverture.",
-                         "MAÎTRE")
         resultats = await asyncio.gather(*(t[1] for t in taches),
                                          return_exceptions=True)
         for (nom, _), res in zip(sujets, resultats):
@@ -422,8 +446,11 @@ class Maitre:
                 await self._publier(mission, {"type": "image", "nom": nom,
                                               "url": f"/media/{rel}"})
         await self._dire(mission,
-                         f"{len(mission.images)} illustration(s) générée(s) "
-                         "par Agnes et insérées dans le livrable.", "MAÎTRE")
+                         f"Illustrations prêtes pour « "
+                         f"{mission.question[:60]} » : "
+                         f"{len(mission.images)} image(s) Agnes générée(s) "
+                         "en parallèle — la couverture et une par section — "
+                         "et insérées dans le livrable.", "MAÎTRE")
 
     # ————— phase 6 : assemblage —————
     async def assembler(self, mission: Mission) -> None:
